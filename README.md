@@ -1,104 +1,111 @@
-# PromptBell (v0.1 · CodexScheduler)
+# PromptBell
 
-> 原生 macOS SwiftUI 菜单栏工具：为受 5 小时窗口限制或需要定时派活的 AI 编程助手提供**免辅助功能、锁屏可用、零第三方依赖**的定时唤醒与任务调度。
+[中文文档](README.zh-CN.md)
 
-当前 v0.1 率先完整支持 **ChatGPT / Codex 桌面端 & CLI**（当前打包名 `CodexScheduler.app`），后续将演进为统一支持 **Codex、Claude Code、Antigravity** 等多款 AI 开发工具的开源菜单栏调度器。
-
-当你使用 ChatGPT Plus / Pro 的 Codex 进行长任务开发、半夜撞上 **5 小时额度限制（Usage Limit）** 时，不必定闹钟爬起来手动输入「继续」——也无需开启脆弱的 GUI 模拟点击或保持屏幕常亮。
-
-**CodexScheduler** 基于 Codex 官方内置命令 `codex queue --thread <UUID> --message <TEXT>` 与 macOS 原生 `launchd` 实现：
-
-- **免辅助功能、不抢焦点、锁屏照样跑**：不再模拟鼠标点击或键盘输入，直接通过官方队列投递到桌面端运行中的会话。
-- **自动识别 Codex 窗口与加载状态**：只读扫描 `~/.codex/state_5.sqlite` 与 `~/.codex/thread-writer-locks`，直观区分「🟢 桌面端已加载」与「🟡 未加载」。
-- **自动解析限额重置时间**：通过索引查询 `~/.codex/logs_2.sqlite` 最新限额日志，在菜单栏和控制台直接提供 **「限额重置 +3 分钟」一键定时「继续」**。
-- **多窗口、各自独立长提示词**：单个定时任务可同时指定多个窗口，支持并行或串行间隔发送；既可一键套用「继续」模板，也支持粘贴几千字的多行 Markdown 任务书（独立文件无损存储）。
-- **关闭应用仍准点触发**：每个任务对应独立 macOS `launchd` LaunchAgent，单次任务触发完毕后自动清理；配合原生 IOKit `IOPMAssertion` 在待执行期间防止空闲休眠（请勿合盖睡眠）。
-- **可选自动兜底**：若到点时 ChatGPT 桌面端已关闭且目标会话未持锁，可自动回退使用 `codex exec resume` 原会话续跑，跑完后自动重开桌面端。
-- **纯本地、只读 Codex 数据库**：不修改 Codex 内部 SQLite，不包含任何网络上报或遥测，MIT 开源协议。
+> **Native macOS SwiftUI menu bar scheduler for AI coding agents** — wake up **Codex**, **Claude Code**, **Gemini CLI**, and custom CLIs after 5-hour usage limits reset or on daily/weekly schedules. **No Accessibility hacks. Works while your screen is locked. Zero external dependencies.**
 
 ---
 
-## 环境要求
+## Why PromptBell?
 
-- macOS 14.0+（Apple Silicon / Intel）
-- 已安装 **ChatGPT / Codex 桌面端**（内置支持 `codex queue` 的新版 `CodexCLI`）或独立 `codex` CLI
-- 构建源码需要 Xcode Command Line Tools（Swift 5.9+）
+If you run overnight or multi-hour coding workflows on ChatGPT Plus/Pro (Codex) or Claude Code, hitting the rolling **5-hour usage limit** stops your session cold at 2 AM. Existing workarounds usually suffer from one of two issues:
+
+1. **GUI keystroke automation** requires macOS Accessibility permissions, steals window focus, and **breaks the moment your Mac locks its screen**.
+2. **Naive `codex exec resume` scripts** collide with ChatGPT/Codex desktop app writer locks (`already has an active writer`).
+
+**PromptBell** solves this cleanly using native, documented mechanisms:
+
+| Feature | PromptBell | GUI Typing Tools | Shell Cron Scripts |
+|---|:---:|:---:|:---:|
+| Zero Accessibility permission needed | ✅ | ❌ | ✅ |
+| Works while macOS screen is locked | ✅ | ❌ | ✅ |
+| Delivers directly into open Codex Desktop threads (`codex queue`) | ✅ | Fragile | Manual |
+| Multi-agent: Codex + Claude Code + Gemini CLI + Custom CLI | ✅ | Partial | Manual |
+| Auto-detects usage limit reset time (1-click `Reset + 3m`) | ✅ | Manual countdown | ❌ |
+| Auto backoff retry if limit lifts slightly late (`+2m → +5m → +10m`) | ✅ | ❌ | ❌ |
+| Multi-window tasks with independent multi-thousand-char Markdown prompts | ✅ | Single text box | Hard to escape |
+| Native macOS `launchd` (runs even if menu bar app is quit) | ✅ | App must stay open | ✅ |
+| Native bilingual UI (English / 简体中文) & zero 3rd-party dependencies | ✅ | Varies | ❌ |
 
 ---
 
-## 一键构建与运行
+## Supported Providers
+
+- **OpenAI Codex (Desktop & CLI)**
+  - Read-only discovery from `~/.codex/state_5.sqlite` + active desktop lock detection (`~/.codex/thread-writer-locks`).
+  - Automatic reset-time parsing from `~/.codex/logs_2.sqlite` (`idx_logs_ts` indexed query).
+  - Delivers via `codex queue --thread <UUID> --message <TEXT>` when Desktop is running, verifies queue consumption after 8s, and optionally falls back to `codex exec resume` when Desktop is closed.
+  - 1-click **Activate in Desktop** (`codex://threads/<id>`) for unloaded sessions.
+- **Claude Code (`claude`)**
+  - Read-only discovery from `~/.claude/projects/*/*.jsonl` with token-size estimation and reset-time detection.
+  - Delivers via `claude --resume <id> -p <prompt> --permission-mode <mode>` (or starts new scheduled tasks with explicit user-chosen permission mode).
+- **Gemini CLI (`gemini`)**
+  - Read-only discovery from `~/.gemini/tmp/*/.project_root` & `chats/session-*.jsonl`.
+  - Delivers via `gemini --resume <id> -p <prompt> --approval-mode <mode>` or new tasks.
+- **Custom CLI Command**
+  - Plug in **OpenCode**, **Cursor Agent**, **Kimi**, **Grok**, or any local script using safe env-backed placeholders: `{prompt_file}`, `{cwd}`, `{session_id}`.
+- **Note on Antigravity**: Antigravity currently has built-in `/schedule` inside its own sessions and does not expose a public standalone external CLI for injecting messages into existing GUI conversations. PromptBell follows a strict *no undocumented private IPC probing / no fragile UI hacks* policy and will add an official provider once a public CLI exists.
+
+---
+
+## Quick Start
+
+### Option 1: Download Prebuilt App (macOS 14+)
+
+Grab the latest `.dmg` or `.zip` from [GitHub Releases](https://github.com/ryanzhang7/PromptBell/releases), drag `PromptBell.app` into `/Applications`, and launch it.
+
+> Because local/CI builds use ad-hoc signing until notarized, right-click → **Open** on first launch (or run `xattr -dr com.apple.quarantine /Applications/PromptBell.app`).
+
+### Option 2: Build from Source (Zero Dependencies)
+
+Requires macOS 14+ and Xcode Command Line Tools (Swift 5.9+):
 
 ```zsh
 git clone https://github.com/ryanzhang7/PromptBell.git
 cd PromptBell
 chmod +x build.sh
-./build.sh
-open build/CodexScheduler.app
+./build.sh            # add --dmg --zip to also package installers
+open build/PromptBell.app
 ```
-
-如需安装到「应用程序」目录：
-
-```zsh
-cp -R build/CodexScheduler.app /Applications/
-open /Applications/CodexScheduler.app
-```
-
-> 应用支持在左侧边栏一键开启「登录时常驻菜单栏」。关闭主窗口后应用会安静驻留在顶部菜单栏，有近期任务时会在图标旁显示倒计时。
 
 ---
 
-## 命令行无界面工具（伴生执行器）
+## Headless CLI (`promptbell-runner`)
 
-`.app` 内置独立的无界面 CLI `codex-scheduler-runner`（由 `launchd` 定时唤起，也可手动在终端调用）：
+Every `PromptBell.app` bundles an independent headless binary used by `launchd` (also usable directly from Terminal):
 
 ```zsh
-RUNNER="build/CodexScheduler.app/Contents/MacOS/codex-scheduler-runner"
+RUNNER="/Applications/PromptBell.app/Contents/MacOS/promptbell-runner"
 
-# 检查内置 Codex 二进制、数据库与桌面端状态
+# Inspect detected providers, binaries, and session counts
 "$RUNNER" preflight
 
-# 查看所有检测到的 Codex 会话及桌面端加载状态
-"$RUNNER" threads
+# List discovered sessions across Codex, Claude Code, and Gemini CLI
+"$RUNNER" sessions
 
-# 查看最近一次限额重置时间与建议续跑时间
-"$RUNNER" limit
+# Check detected usage limit reset times
+"$RUNNER" limits
 
-# 查看已配置的定时任务与最近执行历史
+# List scheduled tasks & recent run history
 "$RUNNER" list
 
-# 手动立即执行指定任务
+# Trigger a task immediately
 "$RUNNER" run <task-uuid> --manual
 ```
 
 ---
 
-## 工作原理与安全边界
+## Reliability & Safety Design
 
-1. **会话发现（只读）**：以 `SQLITE_OPEN_READONLY` 读取 `~/.codex/state_5.sqlite` 的顶层交互会话，并通过 `lsof` 检测 `~/.codex/thread-writer-locks/*.lock` 确定哪些窗口当前已被桌面端加载。
-2. **限额检测（只读）**：利用 `idx_logs_ts` 索引只读取 `~/.codex/logs_2.sqlite` 最近 24 小时内的 `codex_core::session::turn` 日志，毫秒级解析英文/中文重置时间。
-3. **消息投递**：
-   - 桌面端运行中 → 调用内置 `codex queue --thread <UUID> --message <TEXT>`，8 秒后只读复查 `queue_1.sqlite` 残留数与 `state_5.sqlite` 更新时间戳确认消费；
-   - 桌面端未运行且开启兜底 → 确认无活跃写锁后调用 `codex exec resume` 原会话续跑，结束后按配置重新打开桌面端。
-4. **本地数据位置**：任务配置、提示词模板、长提示词文本与运行日志均保存在 `~/Library/Application Support/CodexScheduler/`，卸载时删除该目录及 `~/Library/LaunchAgents/io.codexscheduler.*.plist` 即可完全清理。
-
-> **免责声明**：本工具仅用于在合法额度恢复后自动继续你自己的本地工作流，不绕过任何速率限制、配额或权限控制。
+- **Read-Only Inspection**: PromptBell opens Codex SQLite databases strictly with `SQLITE_OPEN_READONLY` and never mutates agent internal databases directly.
+- **Auto Backoff Retry**: If a scheduled run fires 1 minute before the server actually lifts the cap, PromptBell detects the still-limited signal and schedules automatic retries at `+2m → +5m → +10m`.
+- **Sleep Catch-up Window**: Configurable catch-up limit (default 6h) prevents stale one-time prompts from firing days later if your laptop was closed.
+- **Idle Sleep Prevention**: Uses native IOKit `IOPMAssertion` while an upcoming task is within 24h (automatically released when empty). *(Do not close the MacBook lid; macOS lid-close sleep pauses `launchd`.)*
+- **Local & Transparent**: All data and logs live in `~/Library/Application Support/PromptBell/`; schedules live in `~/Library/LaunchAgents/io.promptbell.*.plist`. Zero telemetry, zero cloud accounts.
+- **Compliance**: PromptBell never bypasses rate limits, quotas, or authentication—it simply waits for your legitimate reset window and resumes your own workflow.
 
 ---
 
-## 演进路线（Roadmap）
-
-- [x] **v0.1 — Codex 原生调度闭环**：只读识别桌面端活跃会话与 5 小时限额重置时间、`codex queue` 免锁屏投递、多窗口各自独立长提示词、单次/每日/每周 `launchd` 调度、防空闲休眠与历史日志。
-- [ ] **v0.2 — 多 Agent Provider 抽象架构**：
-  - 抽象统一的 `AgentProvider` 协议（会话发现、活跃态检查、限额重置时间解析、非侵入消息投递）。
-  - 接入 **Claude Code**（会话发现、5 小时窗口重置检测与自动续跑）。
-  - 接入 **Antigravity** 及其他支持本地会话恢复或队列投递的 AI 开发工具。
-- [ ] **v0.3 — 体验打磨与公开发布**：
-  - 统一更名打包为 `PromptBell.app`、设计原生 macOS App 图标与中英双语界面。
-  - 增加失败自动重试退避（遇到限额提前触发误差时延迟重试）与更丰富的任务状态监控。
-  - 提供 GitHub Actions 自动构建与 `.dmg` / Homebrew Cask 安装支持。
-
----
-
-## 开源协议
+## License
 
 [MIT License](LICENSE)

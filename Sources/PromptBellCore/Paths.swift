@@ -2,12 +2,18 @@ import Foundation
 
 public struct AppPaths: Sendable {
     public let baseDirectory: URL
+    public let legacyCodexSchedulerDirectory: URL
     public let codexHomeDirectory: URL
+    public let claudeHomeDirectory: URL
+    public let geminiHomeDirectory: URL
     public let launchAgentsDirectory: URL
 
     public init(
         baseDirectory: URL? = nil,
+        legacyCodexSchedulerDirectory: URL? = nil,
         codexHomeDirectory: URL? = nil,
+        claudeHomeDirectory: URL? = nil,
+        geminiHomeDirectory: URL? = nil,
         launchAgentsDirectory: URL? = nil
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -15,17 +21,24 @@ public struct AppPaths: Sendable {
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
 
         self.baseDirectory = baseDirectory ?? home
+            .appendingPathComponent("Library/Application Support/PromptBell", isDirectory: true)
+        self.legacyCodexSchedulerDirectory = legacyCodexSchedulerDirectory ?? home
             .appendingPathComponent("Library/Application Support/CodexScheduler", isDirectory: true)
         self.codexHomeDirectory = codexHomeDirectory ?? envCodexHome ?? home
             .appendingPathComponent(".codex", isDirectory: true)
+        self.claudeHomeDirectory = claudeHomeDirectory ?? home
+            .appendingPathComponent(".claude", isDirectory: true)
+        self.geminiHomeDirectory = geminiHomeDirectory ?? home
+            .appendingPathComponent(".gemini", isDirectory: true)
         self.launchAgentsDirectory = launchAgentsDirectory ?? home
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
     }
 
     public static let `default` = AppPaths()
 
-    public static let bundleIdentifier = "io.codexscheduler.app"
-    public static let loginAgentLabel = "io.codexscheduler.login"
+    public static let bundleIdentifier = "io.promptbell.app"
+    public static let loginAgentLabel = "io.promptbell.login"
+    public static let legacyLoginAgentLabel = "io.codexscheduler.login"
 
     public var tasksFile: URL { baseDirectory.appendingPathComponent("tasks.json") }
     public var historyFile: URL { baseDirectory.appendingPathComponent("run_history.json") }
@@ -39,6 +52,9 @@ public struct AppPaths: Sendable {
     public var codexQueueDB: URL { codexHomeDirectory.appendingPathComponent("queue_1.sqlite") }
     public var codexLocksDirectory: URL { codexHomeDirectory.appendingPathComponent("thread-writer-locks", isDirectory: true) }
 
+    public var claudeProjectsDirectory: URL { claudeHomeDirectory.appendingPathComponent("projects", isDirectory: true) }
+    public var geminiTmpDirectory: URL { geminiHomeDirectory.appendingPathComponent("tmp", isDirectory: true) }
+
     public func ensureDirectories() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
@@ -51,28 +67,27 @@ public struct AppPaths: Sendable {
         launchAgentsDirectory.appendingPathComponent("\(label).plist")
     }
 
-    /// 优先返回当前运行中的 .app 包路径，否则回退到 /Applications/CodexScheduler.app 或可执行文件上级
     public static func resolveCurrentAppBundlePath() -> String {
         let bundlePath = Bundle.main.bundleURL.path
         if bundlePath.hasSuffix(".app") {
             return bundlePath
         }
-        let standardApp = "/Applications/CodexScheduler.app"
+        let standardApp = "/Applications/PromptBell.app"
         if FileManager.default.fileExists(atPath: standardApp) {
             return standardApp
         }
         return bundlePath
     }
 
-    /// 自动探测 Codex CLI 二进制（优先 ChatGPT/Codex 桌面端同版本内置 CLI，确保支持 codex queue）
     public static func resolveCodexBinary() -> String? {
         let fm = FileManager.default
-        if let override = ProcessInfo.processInfo.environment["CODEX_SCHEDULER_CODEX_BIN"],
-           !override.isEmpty,
-           fm.isExecutableFile(atPath: override) {
-            return override
+        for envKey in ["PROMPTBELL_CODEX_BIN", "CODEX_SCHEDULER_CODEX_BIN"] {
+            if let override = ProcessInfo.processInfo.environment[envKey],
+               !override.isEmpty,
+               fm.isExecutableFile(atPath: override) {
+                return override
+            }
         }
-
         let home = fm.homeDirectoryForCurrentUser.path
         var candidates: [String] = [
             "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
@@ -83,50 +98,83 @@ public struct AppPaths: Sendable {
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex"
         ]
-
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: ":") {
-                let candidate = "\(dir)/codex"
-                if !candidates.contains(candidate) {
-                    candidates.append(candidate)
-                }
-            }
-        }
-
-        for path in candidates {
-            if fm.isExecutableFile(atPath: path) {
-                return path
-            }
-        }
-        return nil
+        appendFromPATH(binaryName: "codex", to: &candidates)
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    /// 解析伴生无界面执行器路径（优先查找当前进程同级目录的 codex-scheduler-runner）
+    public static func resolveClaudeBinary() -> String? {
+        let fm = FileManager.default
+        if let override = ProcessInfo.processInfo.environment["PROMPTBELL_CLAUDE_BIN"],
+           !override.isEmpty,
+           fm.isExecutableFile(atPath: override) {
+            return override
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        var candidates: [String] = [
+            "\(home)/.local/bin/claude",
+            "\(home)/.npm-global/bin/claude",
+            "\(home)/.bun/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude"
+        ]
+        appendFromPATH(binaryName: "claude", to: &candidates)
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    public static func resolveGeminiBinary() -> String? {
+        let fm = FileManager.default
+        if let override = ProcessInfo.processInfo.environment["PROMPTBELL_GEMINI_BIN"],
+           !override.isEmpty,
+           fm.isExecutableFile(atPath: override) {
+            return override
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        var candidates: [String] = [
+            "/opt/homebrew/bin/gemini",
+            "/usr/local/bin/gemini",
+            "\(home)/.npm-global/bin/gemini",
+            "\(home)/.local/bin/gemini"
+        ]
+        appendFromPATH(binaryName: "gemini", to: &candidates)
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
     public static func resolveRunnerBinary() -> String {
         let fm = FileManager.default
-        if let override = ProcessInfo.processInfo.environment["CODEX_SCHEDULER_RUNNER_BIN"],
+        if let override = ProcessInfo.processInfo.environment["PROMPTBELL_RUNNER_BIN"],
            !override.isEmpty,
            fm.isExecutableFile(atPath: override) {
             return override
         }
         if let execURL = Bundle.main.executableURL {
-            let sibling = execURL.deletingLastPathComponent().appendingPathComponent("codex-scheduler-runner").path
+            let sibling = execURL.deletingLastPathComponent().appendingPathComponent("promptbell-runner").path
             if fm.isExecutableFile(atPath: sibling) {
                 return sibling
             }
         }
         if let arg0 = CommandLine.arguments.first {
             let url = URL(fileURLWithPath: arg0).resolvingSymlinksInPath()
-            let sibling = url.deletingLastPathComponent().appendingPathComponent("codex-scheduler-runner").path
+            let sibling = url.deletingLastPathComponent().appendingPathComponent("promptbell-runner").path
             if fm.isExecutableFile(atPath: sibling) {
                 return sibling
             }
         }
-        let standard = "/Applications/CodexScheduler.app/Contents/MacOS/codex-scheduler-runner"
+        let standard = "/Applications/PromptBell.app/Contents/MacOS/promptbell-runner"
         if fm.isExecutableFile(atPath: standard) {
             return standard
         }
-        return "codex-scheduler-runner"
+        return "promptbell-runner"
+    }
+
+    private static func appendFromPATH(binaryName: String, to candidates: inout [String]) {
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                let c = "\(dir)/\(binaryName)"
+                if !candidates.contains(c) {
+                    candidates.append(c)
+                }
+            }
+        }
     }
 
     public static func buildExecutionEnvironment() -> [String: String] {

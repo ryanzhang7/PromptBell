@@ -57,16 +57,46 @@ public final class LaunchdManager: Sendable {
         return try PropertyListSerialization.data(fromPropertyList: obj, format: .xml, options: 0)
     }
 
-    /// 同步单个任务的 LaunchAgent（启用且未来有效 -> 写入并 bootstrap；否则卸载并清理）
+    public func buildRetryPlistData(
+        task: ScheduledTask,
+        retryDate: Date,
+        nextAttempt: Int,
+        runnerPath: String,
+        calendar: Calendar = .current
+    ) throws -> Data {
+        let comps = calendar.dateComponents([.month, .day, .hour, .minute], from: retryDate)
+        var interval: [String: Int] = [:]
+        if let m = comps.month { interval["Month"] = m }
+        if let d = comps.day { interval["Day"] = d }
+        if let h = comps.hour { interval["Hour"] = h }
+        if let min = comps.minute { interval["Minute"] = min }
+
+        let outLog = paths.logsDirectory.appendingPathComponent("launchd_retry_\(task.shortId).out.log").path
+        let errLog = paths.logsDirectory.appendingPathComponent("launchd_retry_\(task.shortId).err.log").path
+
+        let obj: [String: Any] = [
+            "Label": task.retryLaunchdLabel,
+            "ProgramArguments": [runnerPath, "run", task.id.uuidString, "--retry-attempt", String(nextAttempt)],
+            "StartCalendarInterval": interval,
+            "RunAtLoad": false,
+            "AbandonProcessGroup": true,
+            "StandardOutPath": outLog,
+            "StandardErrorPath": errLog
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: obj, format: .xml, options: 0)
+    }
+
     public func syncTaskAgent(task: ScheduledTask, runnerPath: String = AppPaths.resolveRunnerBinary()) throws {
         try paths.ensureDirectories()
         let plistURL = paths.plistURL(for: task.launchdLabel)
 
-        // 先尝试卸载旧定义，忽略不存在的错误
         _ = ShellRunner.run("/bin/launchctl", arguments: ["bootout", "gui/\(uidString)/\(task.launchdLabel)"])
+        // 同时清理旧版 CodexScheduler 同短 ID 的遗留任务，防止重复触发
+        removeLegacyTaskAgentIfPresent(shortId: task.shortId)
 
         guard task.enabled, task.nextFireDate() != nil else {
             try? FileManager.default.removeItem(at: plistURL)
+            removeTaskAgent(label: task.retryLaunchdLabel)
             return
         }
 
@@ -83,13 +113,43 @@ public final class LaunchdManager: Sendable {
         }
     }
 
-    public func removeTaskAgent(label: String) {
-        _ = ShellRunner.run("/bin/launchctl", arguments: ["bootout", "gui/\(uidString)/\(label)"])
+    public func scheduleRetryAgent(
+        task: ScheduledTask,
+        at retryDate: Date,
+        nextAttempt: Int,
+        runnerPath: String = AppPaths.resolveRunnerBinary()
+    ) throws {
+        try paths.ensureDirectories()
+        let label = task.retryLaunchdLabel
         let plistURL = paths.plistURL(for: label)
-        try? FileManager.default.removeItem(at: plistURL)
+
+        let data = try buildRetryPlistData(task: task, retryDate: retryDate, nextAttempt: nextAttempt, runnerPath: runnerPath)
+        try data.write(to: plistURL, options: .atomic)
+
+        // 若当前进程本身就是 retry label，需要异步重注册避免立刻杀死自己；否则同步重注册
+        let cmd = "sleep 2; /bin/launchctl bootout gui/\(uidString)/\(label) >/dev/null 2>&1 || true; /bin/launchctl bootstrap gui/\(uidString) '\(plistURL.path)' >/dev/null 2>&1 || true"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
+        proc.arguments = ["/bin/sh", "-c", cmd]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
     }
 
-    /// 供一次性任务在 runner 自身收尾时调用：先删 plist，再延迟 2 秒异步 bootout 避免提前终止自身或已拉起的应用
+    public func removeTaskAgent(label: String) {
+        _ = ShellRunner.run("/bin/launchctl", arguments: ["bootout", "gui/\(uidString)/\(label)"])
+        try? FileManager.default.removeItem(at: paths.plistURL(for: label))
+    }
+
+    public func removeLegacyTaskAgentIfPresent(shortId: String) {
+        let legacyLabel = "io.codexscheduler.task.\(shortId)"
+        let legacyURL = paths.plistURL(for: legacyLabel)
+        if FileManager.default.fileExists(atPath: legacyURL.path) {
+            removeTaskAgent(label: legacyLabel)
+        }
+    }
+
     public func cleanupOnceTaskAgentAsync(label: String) {
         let plistURL = paths.plistURL(for: label)
         try? FileManager.default.removeItem(at: plistURL)
@@ -109,19 +169,28 @@ public final class LaunchdManager: Sendable {
         FileManager.default.fileExists(atPath: paths.plistURL(for: AppPaths.loginAgentLabel).path)
     }
 
+    public func hasLegacyLoginAgent() -> Bool {
+        FileManager.default.fileExists(atPath: paths.plistURL(for: AppPaths.legacyLoginAgentLabel).path)
+    }
+
+    public func removeLegacyLoginAgent() {
+        removeTaskAgent(label: AppPaths.legacyLoginAgentLabel)
+    }
+
     public func setLoginAgentEnabled(_ enabled: Bool, appBundlePath: String = AppPaths.resolveCurrentAppBundlePath()) throws {
         try paths.ensureDirectories()
         let label = AppPaths.loginAgentLabel
         let plistURL = paths.plistURL(for: label)
 
         _ = ShellRunner.run("/bin/launchctl", arguments: ["bootout", "gui/\(uidString)/\(label)"])
+        removeLegacyLoginAgent()
 
         if !enabled {
             try? FileManager.default.removeItem(at: plistURL)
             return
         }
 
-        let execPath = "\(appBundlePath)/Contents/MacOS/CodexScheduler"
+        let execPath = "\(appBundlePath)/Contents/MacOS/PromptBell"
         let programArgs: [String]
         if FileManager.default.isExecutableFile(atPath: execPath) {
             programArgs = [execPath, "--background"]
@@ -140,9 +209,6 @@ public final class LaunchdManager: Sendable {
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plistObj, format: .xml, options: 0)
         try data.write(to: plistURL, options: .atomic)
-
-        // 只做 enable/bootstrap 时不要立刻重复起第二个实例，直接写 plist 并在系统下次登录时生效；
-        // 如果尚未加载可仅写入 plist（launchd 会在登录自动加载 ~/Library/LaunchAgents/*.plist）
     }
 }
 
@@ -165,7 +231,7 @@ public final class SleepPreventor: @unchecked Sendable {
     }
 
     @discardableResult
-    public func acquire(reason: String = "CodexScheduler 正在等待定时任务触发") -> Bool {
+    public func acquire(reason: String = "PromptBell 正在等待定时任务触发") -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if isActive { return true }
@@ -193,7 +259,7 @@ public final class SleepPreventor: @unchecked Sendable {
         isActive = false
     }
 
-    public func sync(shouldPrevent: Bool, reason: String = "CodexScheduler 正在等待定时任务触发") {
+    public func sync(shouldPrevent: Bool, reason: String = "PromptBell 正在等待定时任务触发") {
         if shouldPrevent {
             acquire(reason: reason)
         } else {

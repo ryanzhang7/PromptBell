@@ -2,30 +2,30 @@
 import PackageDescription
 
 let package = Package(
-    name: "CodexScheduler",
+    name: "PromptBell",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .library(name: "CodexSchedulerCore", targets: ["CodexSchedulerCore"]),
-        .executable(name: "codex-scheduler-runner", targets: ["CodexSchedulerRunner"]),
-        .executable(name: "CodexScheduler", targets: ["CodexSchedulerApp"])
+        .library(name: "PromptBellCore", targets: ["PromptBellCore"]),
+        .executable(name: "promptbell-runner", targets: ["PromptBellRunner"]),
+        .executable(name: "PromptBell", targets: ["PromptBellApp"])
     ],
     targets: [
         .target(
-            name: "CodexSchedulerCore",
+            name: "PromptBellCore",
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .linkedFramework("IOKit")
             ]
         ),
         .executableTarget(
-            name: "CodexSchedulerRunner",
-            dependencies: ["CodexSchedulerCore"]
+            name: "PromptBellRunner",
+            dependencies: ["PromptBellCore"]
         ),
         .executableTarget(
-            name: "CodexSchedulerApp",
-            dependencies: ["CodexSchedulerCore"],
+            name: "PromptBellApp",
+            dependencies: ["PromptBellCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
@@ -33,8 +33,8 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "CodexSchedulerCoreTests",
-            dependencies: ["CodexSchedulerCore"]
+            name: "PromptBellCoreTests",
+            dependencies: ["PromptBellCore"]
         )
     ]
 )

@@ -2,14 +2,24 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="CodexScheduler"
+APP_NAME="PromptBell"
+VERSION="${PROMPTBELL_VERSION:-0.2.0}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_DIR="$BUILD_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building release binaries with SwiftPM..."
+MAKE_DMG=0
+MAKE_ZIP=0
+for arg in "$@"; do
+  case "$arg" in
+    --dmg) MAKE_DMG=1 ;;
+    --zip) MAKE_ZIP=1 ;;
+  esac
+done
+
+echo "==> Building PromptBell v${VERSION} release binaries..."
 cd "$ROOT_DIR"
 swift build -c release
 
@@ -19,33 +29,42 @@ echo "==> Binary directory: $BIN_DIR"
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-cp "$BIN_DIR/CodexScheduler" "$MACOS_DIR/CodexScheduler"
-cp "$BIN_DIR/codex-scheduler-runner" "$MACOS_DIR/codex-scheduler-runner"
-chmod +x "$MACOS_DIR/CodexScheduler" "$MACOS_DIR/codex-scheduler-runner"
+cp "$BIN_DIR/PromptBell" "$MACOS_DIR/PromptBell"
+cp "$BIN_DIR/promptbell-runner" "$MACOS_DIR/promptbell-runner"
+chmod +x "$MACOS_DIR/PromptBell" "$MACOS_DIR/promptbell-runner"
 
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+echo "==> Generating native macOS AppIcon.icns..."
+ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
+rm -rf "$ICONSET_DIR"
+swift "$ROOT_DIR/scripts/generate_icon.swift" "$ICONSET_DIR"
+/usr/bin/iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
+rm -rf "$ICONSET_DIR"
+
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>CodexScheduler</string>
+    <string>PromptBell</string>
     <key>CFBundleExecutable</key>
-    <string>CodexScheduler</string>
+    <string>PromptBell</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>io.codexscheduler.app</string>
+    <string>io.promptbell.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>CodexScheduler</string>
+    <string>PromptBell</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -56,11 +75,32 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-plutil -lint "$CONTENTS_DIR/Info.plist"
+/usr/bin/plutil -lint "$CONTENTS_DIR/Info.plist"
 
 echo "==> Applying local ad-hoc code signature..."
-codesign --force --deep --sign - "$APP_DIR"
+/usr/bin/codesign --force --deep --sign - "$APP_DIR"
 
-echo "==> Build complete: $APP_DIR"
+echo "==> App bundle ready: $APP_DIR"
+
+if (( MAKE_ZIP == 1 )); then
+  ZIP_PATH="$BUILD_DIR/${APP_NAME}-${VERSION}-macOS.zip"
+  rm -f "$ZIP_PATH"
+  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
+  echo "==> ZIP created: $ZIP_PATH"
+fi
+
+if (( MAKE_DMG == 1 )); then
+  DMG_PATH="$BUILD_DIR/${APP_NAME}-${VERSION}-macOS.dmg"
+  DMG_STAGE="$BUILD_DIR/dmg-stage"
+  rm -rf "$DMG_STAGE" "$DMG_PATH"
+  mkdir -p "$DMG_STAGE"
+  cp -R "$APP_DIR" "$DMG_STAGE/"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  /usr/bin/hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+  rm -rf "$DMG_STAGE"
+  echo "==> DMG created: $DMG_PATH"
+fi
+
+echo "==> Done."
 echo "    Run:     open \"$APP_DIR\""
 echo "    Install: cp -R \"$APP_DIR\" /Applications/"

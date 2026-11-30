@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import CodexSchedulerCore
+import PromptBellCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -10,20 +10,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let viewModel = AppViewModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 默认以菜单栏应用形态启动；当用户打开主管理窗口时再临时切换为 .regular 便于 Cmd+Tab 与粘贴
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
         setupPopover()
 
-        viewModel.onStatusBarTitleUpdate = { [weak self] title in
-            self?.updateStatusButtonTitle(title)
+        viewModel.onStatusBarTitleUpdate = { [weak self] title, hasLimit in
+            self?.updateStatusButton(title: title, hasLimit: hasLimit)
         }
         viewModel.onRequestOpenDashboard = { [weak self] in
             self?.openDashboardWindow()
         }
         viewModel.updateMenuBarTitle()
 
-        // 手动双击启动时自动打开主控制台；登录自启带 --background 时安静驻留菜单栏
         if !CommandLine.arguments.contains("--background") {
             openDashboardWindow()
         }
@@ -36,24 +34,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        guard let button = statusItem.button else { return }
-        if let img = NSImage(systemSymbolName: "clock.badge.checkmark", accessibilityDescription: "CodexScheduler") {
+        updateStatusButton(title: "", hasLimit: false)
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePopover(_:))
+    }
+
+    private func updateStatusButton(title: String, hasLimit: Bool) {
+        guard let button = statusItem?.button else { return }
+        let symbol = hasLimit ? "bell.badge.fill" : "bell.fill"
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "PromptBell") {
             img.isTemplate = true
             button.image = img
             button.imagePosition = .imageLeading
         }
-        button.target = self
-        button.action = #selector(togglePopover(_:))
-    }
-
-    private func updateStatusButtonTitle(_ title: String) {
-        guard let button = statusItem?.button else { return }
         button.title = title.isEmpty ? "" : " \(title)"
     }
 
     private func setupPopover() {
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 380, height: 480)
+        popover.contentSize = NSSize(width: 400, height: 520)
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
@@ -92,16 +91,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
 
-        let contentView = MainDashboardView(viewModel: viewModel)
-        let hosting = NSHostingController(rootView: contentView)
+        let hosting = NSHostingController(rootView: MainDashboardView(viewModel: viewModel))
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: 1020, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "CodexScheduler — Codex 定时任务控制台"
-        window.minSize = NSSize(width: 820, height: 560)
+        window.title = "PromptBell"
+        window.minSize = NSSize(width: 840, height: 580)
         window.contentViewController = hosting
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -113,7 +111,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let win = notification.object as? NSWindow, win == dashboardWindow {
-            // 主窗口关闭后退回顶部菜单栏常驻模式
             DispatchQueue.main.async {
                 NSApp.setActivationPolicy(.accessory)
             }
@@ -122,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 @main
-struct CodexSchedulerMain {
+struct PromptBellMain {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
