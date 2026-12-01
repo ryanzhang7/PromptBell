@@ -333,6 +333,8 @@ public struct ScheduledTask: Identifiable, Codable, Equatable, Sendable {
     public var schedule: ScheduleKind
     public var dispatchOrder: DispatchOrder
     public var deliveryMode: DeliveryMode
+    /// 桌面端未运行时，先自动拉起 Codex/ChatGPT 桌面端并等待就绪、激活对应窗口后再投递
+    public var autoLaunchCodexDesktop: Bool
     public var reopenChatGPTAfterFallback: Bool
     public var retryPolicy: RetryPolicy
     /// 因睡眠错过原定时点后，允许自动补发的最大延迟分钟数（0 表示不限制）
@@ -348,6 +350,7 @@ public struct ScheduledTask: Identifiable, Codable, Equatable, Sendable {
         schedule: ScheduleKind,
         dispatchOrder: DispatchOrder = .parallel,
         deliveryMode: DeliveryMode = .queuePreferredWithFallback,
+        autoLaunchCodexDesktop: Bool = true,
         reopenChatGPTAfterFallback: Bool = true,
         retryPolicy: RetryPolicy = .default,
         catchUpWindowMinutes: Int = 360,
@@ -361,6 +364,7 @@ public struct ScheduledTask: Identifiable, Codable, Equatable, Sendable {
         self.schedule = schedule
         self.dispatchOrder = dispatchOrder
         self.deliveryMode = deliveryMode
+        self.autoLaunchCodexDesktop = autoLaunchCodexDesktop
         self.reopenChatGPTAfterFallback = reopenChatGPTAfterFallback
         self.retryPolicy = retryPolicy
         self.catchUpWindowMinutes = catchUpWindowMinutes
@@ -371,11 +375,11 @@ public struct ScheduledTask: Identifiable, Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, enabled, schedule, dispatchOrder, deliveryMode
-        case reopenChatGPTAfterFallback, retryPolicy, catchUpWindowMinutes
+        case autoLaunchCodexDesktop, reopenChatGPTAfterFallback, retryPolicy, catchUpWindowMinutes
         case targets, createdAt, lastRunAt
     }
 
-    /// 向后兼容旧版 CodexScheduler tasks.json
+    /// 向后兼容旧版 CodexScheduler / PromptBell v0.2 tasks.json
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(UUID.self, forKey: .id)
@@ -384,6 +388,7 @@ public struct ScheduledTask: Identifiable, Codable, Equatable, Sendable {
         self.schedule = try c.decode(ScheduleKind.self, forKey: .schedule)
         self.dispatchOrder = try c.decodeIfPresent(DispatchOrder.self, forKey: .dispatchOrder) ?? .parallel
         self.deliveryMode = try c.decodeIfPresent(DeliveryMode.self, forKey: .deliveryMode) ?? .queuePreferredWithFallback
+        self.autoLaunchCodexDesktop = try c.decodeIfPresent(Bool.self, forKey: .autoLaunchCodexDesktop) ?? true
         self.reopenChatGPTAfterFallback = try c.decodeIfPresent(Bool.self, forKey: .reopenChatGPTAfterFallback) ?? true
         self.retryPolicy = try c.decodeIfPresent(RetryPolicy.self, forKey: .retryPolicy) ?? .default
         self.catchUpWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .catchUpWindowMinutes) ?? 360

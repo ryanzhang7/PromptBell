@@ -15,7 +15,9 @@
 
 **PromptBell** 直接走各家官方非侵入接口 + macOS 原生 `launchd`：
 
-- **免辅助功能、锁屏照常触发**：Codex 桌面端运行中时直接走官方 `codex queue --thread <UUID> --message <TEXT>`，8 秒后只读复核队列消费与限额状态。
+- **免辅助功能、锁屏照常触发 + 未开自动拉起桌面端**：Codex 桌面端未运行时可自动安全清理残留死锁、拉起桌面端等待就绪并深链接激活目标窗口，再走官方 `codex queue --thread <UUID> --message <TEXT>` 实时投递并 8 秒只读复核。
+- **纯本地只读额度与用量仪表台（零凭据访问）**：按与官方一致的「剩余可用 %」（100% 绿 → 0% 红）展示 Codex 5h/7d 官方双环遥测，聚合 Claude Code、Gemini CLI 与 Antigravity 公开对话日志的 5h 滚动窗口、缓存命中率与近 7 日活跃趋势；有额度/数据的引擎自动置顶排序。
+- **原生 macOS 质感与快捷操作**：融合透明标题栏、弹簧微动效、菜单栏迷你剩余额度条与 Next Up 焦点卡、一键延后（`+15m / +30m / +1h`）、防误触确认、右键菜单与全局快捷键（`⌘N` / `⌘R` / `⌘1–5` / `⌘S`）。
 - **多 AI 统一面板**：原生支持 **Codex**、**Claude Code**、**Gemini CLI**，并提供 **Custom CLI** 通用命令模板口（支持 `{prompt_file}` / `{cwd}` / `{session_id}`，轻松接入 OpenCode、Cursor Agent、Kimi、Grok 或任意脚本）。
 - **自动识别 5 小时限额重置时间**：毫秒级索引扫描本地日志，在顶部菜单栏与控制台直接提供 **「限额重置 +3 分钟一键定时继续」**。
 - **限额未解封自动退避重试**：若服务端实际解封比提示晚 1~2 分钟，自动按 **`+2m → +5m → +10m`** 最多退避重试 3 次。
@@ -58,6 +60,7 @@ RUNNER="/Applications/PromptBell.app/Contents/MacOS/promptbell-runner"
 "$RUNNER" preflight   # 检查各 AI Provider 与二进制状态
 "$RUNNER" sessions    # 列出 Codex / Claude Code / Gemini CLI 会话
 "$RUNNER" limits      # 查看检测到的最新限额重置时间
+"$RUNNER" quota       # 读取各 AI 本地额度与近 7 日用量遥测
 "$RUNNER" list        # 查看定时任务与最近执行历史
 "$RUNNER" migrate     # 从旧版 CodexScheduler 无损迁移任务与登录项
 ```

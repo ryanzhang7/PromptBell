@@ -36,10 +36,13 @@ public final class LaunchdManager: Sendable {
 
         let outLog = paths.logsDirectory.appendingPathComponent("launchd_\(task.shortId).out.log").path
         let errLog = paths.logsDirectory.appendingPathComponent("launchd_\(task.shortId).err.log").path
+        // 通过 Apple 系统签名 /bin/sh exec 拉起伴生执行器，避免 ad-hoc 升级覆盖 .app 后触发 launchd LWCR OS_REASON_CODESIGNING (-9)
+        let escapedRunner = Self.shellQuote(runnerPath)
+        let execCmd = "exec \(escapedRunner) run \(task.id.uuidString)"
 
         return [
             "Label": task.launchdLabel,
-            "ProgramArguments": [runnerPath, "run", task.id.uuidString],
+            "ProgramArguments": ["/bin/sh", "-c", execCmd],
             "StartCalendarInterval": interval,
             "RunAtLoad": false,
             "AbandonProcessGroup": true,
@@ -73,10 +76,12 @@ public final class LaunchdManager: Sendable {
 
         let outLog = paths.logsDirectory.appendingPathComponent("launchd_retry_\(task.shortId).out.log").path
         let errLog = paths.logsDirectory.appendingPathComponent("launchd_retry_\(task.shortId).err.log").path
+        let escapedRunner = Self.shellQuote(runnerPath)
+        let execCmd = "exec \(escapedRunner) run \(task.id.uuidString) --retry-attempt \(nextAttempt)"
 
         let obj: [String: Any] = [
             "Label": task.retryLaunchdLabel,
-            "ProgramArguments": [runnerPath, "run", task.id.uuidString, "--retry-attempt", String(nextAttempt)],
+            "ProgramArguments": ["/bin/sh", "-c", execCmd],
             "StartCalendarInterval": interval,
             "RunAtLoad": false,
             "AbandonProcessGroup": true,
@@ -84,6 +89,22 @@ public final class LaunchdManager: Sendable {
             "StandardErrorPath": errLog
         ]
         return try PropertyListSerialization.data(fromPropertyList: obj, format: .xml, options: 0)
+    }
+
+    /// 批量重同步所有活跃定时任务（刷新旧版 plist 与 launchd 注册状态，防止升级覆盖后 cdhash 失效）
+    @discardableResult
+    public func resyncAllActiveAgents(tasks: [ScheduledTask], runnerPath: String = AppPaths.resolveRunnerBinary()) -> Int {
+        var count = 0
+        for task in tasks where task.enabled && task.nextFireDate() != nil {
+            if (try? syncTaskAgent(task: task, runnerPath: runnerPath)) != nil {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     public func syncTaskAgent(task: ScheduledTask, runnerPath: String = AppPaths.resolveRunnerBinary()) throws {
@@ -190,13 +211,8 @@ public final class LaunchdManager: Sendable {
             return
         }
 
-        let execPath = "\(appBundlePath)/Contents/MacOS/PromptBell"
-        let programArgs: [String]
-        if FileManager.default.isExecutableFile(atPath: execPath) {
-            programArgs = [execPath, "--background"]
-        } else {
-            programArgs = ["/usr/bin/open", "-a", appBundlePath, "--args", "--background"]
-        }
+        // 使用系统签名 /usr/bin/open 启动菜单栏常驻 App，免疫版本覆盖升级引起的 cdhash 失配
+        let programArgs = ["/usr/bin/open", "-a", appBundlePath, "--args", "--background"]
 
         let plistObj: [String: Any] = [
             "Label": label,

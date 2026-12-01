@@ -10,6 +10,7 @@ func printUsage() {
       promptbell-runner preflight                                        检查各 AI Provider 状态与二进制路径
       promptbell-runner sessions [--provider codex|claudeCode|geminiCLI] 列出检测到的本地会话
       promptbell-runner limits                                           检测各 AI 最新限额重置时间
+      promptbell-runner quota                                            读取各 AI 本地额度与近 7 日用量遥测
       promptbell-runner list                                             列出已保存任务与最近历史
       promptbell-runner migrate                                          从旧版 CodexScheduler 无损迁移任务并同步 launchd
     """)
@@ -95,6 +96,23 @@ case "limits":
     }
     if !found {
         print("最近 24 小时未检测到限额记录。")
+    }
+
+case "quota":
+    let monitor = QuotaMonitor(paths: paths)
+    let start = Date()
+    let snapshots = monitor.collectAllSnapshots()
+    let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+    let df = DateFormatter()
+    df.dateFormat = "MM-dd HH:mm"
+    print("=== PromptBell Local Quota Telemetry (\(elapsedMs)ms) ===")
+    for s in snapshots {
+        let pStr = s.effectivePrimaryRemainingPercent().map { String(format: "%.0f%% left", $0) } ?? "N/A"
+        let sStr = s.effectiveSecondaryRemainingPercent().map { String(format: "%.0f%% left", $0) } ?? "N/A"
+        let resetStr = s.effectivePrimaryResetDate().map { df.string(from: $0) } ?? "-"
+        let plan = s.planType ?? "-"
+        let comp = s.companionSourceName.map { " +\($0)(\(s.companionTodayTurns)t)" } ?? ""
+        print("[\(s.provider.displayName)\(comp)] source=\(s.source.rawValue), plan=\(plan), 5h=\(pStr) (reset=\(resetStr)), 7d=\(sStr), 5hTurns=\(s.windowTurns), todayTurns=\(s.todayTurns), todayTok=\(s.todayTokens)")
     }
 
 case "list":

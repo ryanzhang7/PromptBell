@@ -50,10 +50,19 @@ public struct AppPaths: Sendable {
     public var codexStateDB: URL { codexHomeDirectory.appendingPathComponent("state_5.sqlite") }
     public var codexLogsDB: URL { codexHomeDirectory.appendingPathComponent("logs_2.sqlite") }
     public var codexQueueDB: URL { codexHomeDirectory.appendingPathComponent("queue_1.sqlite") }
+    public var codexThreadHistoryDB: URL { codexHomeDirectory.appendingPathComponent("thread_history_1.sqlite") }
+    public var codexSessionsDirectory: URL { codexHomeDirectory.appendingPathComponent("sessions", isDirectory: true) }
     public var codexLocksDirectory: URL { codexHomeDirectory.appendingPathComponent("thread-writer-locks", isDirectory: true) }
+    public var codexDesktopAppSupportDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Codex", isDirectory: true)
+    }
 
     public var claudeProjectsDirectory: URL { claudeHomeDirectory.appendingPathComponent("projects", isDirectory: true) }
     public var geminiTmpDirectory: URL { geminiHomeDirectory.appendingPathComponent("tmp", isDirectory: true) }
+    public var antigravityBrainDirectory: URL {
+        geminiHomeDirectory.appendingPathComponent("antigravity/brain", isDirectory: true)
+    }
 
     public func ensureDirectories() throws {
         let fm = FileManager.default
@@ -77,6 +86,17 @@ public struct AppPaths: Sendable {
             return standardApp
         }
         return bundlePath
+    }
+
+    public static func resolveCodexDesktopAppPath() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/ChatGPT.app",
+            "/Applications/Codex.app",
+            "\(home)/Applications/Codex.app"
+        ]
+        return candidates.first { fm.fileExists(atPath: $0) }
     }
 
     public static func resolveCodexBinary() -> String? {

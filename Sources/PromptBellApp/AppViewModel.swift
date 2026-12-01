@@ -4,17 +4,19 @@ import PromptBellCore
 
 public enum DashboardSection: String, CaseIterable, Identifiable {
     case tasks
-    case history
+    case quota
     case sessions
+    case history
     case templates
 
     public var id: String { rawValue }
 
     public func title(_ l: L10n) -> String {
         switch self {
-        case .tasks: return l.t("待执行任务", "Scheduled")
-        case .history: return l.t("执行历史", "History")
+        case .tasks: return l.t("定时任务", "Scheduled")
+        case .quota: return l.t("额度仪表台", "Quota & Usage")
         case .sessions: return l.t("AI 会话", "Sessions")
+        case .history: return l.t("执行历史", "History")
         case .templates: return l.t("提示词模板", "Templates")
         }
     }
@@ -22,9 +24,20 @@ public enum DashboardSection: String, CaseIterable, Identifiable {
     public var icon: String {
         switch self {
         case .tasks: return "bell.badge.fill"
-        case .history: return "clock.arrow.circlepath"
+        case .quota: return "gauge.with.dots.needle.67percent"
         case .sessions: return "bubble.left.and.text.bubble.right"
+        case .history: return "clock.arrow.circlepath"
         case .templates: return "doc.text"
+        }
+    }
+
+    public var shortcutDigit: KeyEquivalent {
+        switch self {
+        case .tasks: return "1"
+        case .quota: return "2"
+        case .sessions: return "3"
+        case .history: return "4"
+        case .templates: return "5"
         }
     }
 }
@@ -55,6 +68,7 @@ public struct EditorDraftContext: Identifiable {
 @MainActor
 public final class AppViewModel: ObservableObject {
     @Published public var providerStatuses: [ProviderStatus] = []
+    @Published public var quotaSnapshots: [ProviderQuotaSnapshot] = []
     @Published public var sessions: [AgentSession] = []
     @Published public var tasks: [ScheduledTask] = []
     @Published public var history: [RunRecord] = []
@@ -66,6 +80,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var language: AppLanguage = .system
 
     @Published public var selectedSection: DashboardSection = .tasks
+    @Published public var sessionProviderFilter: ProviderID? = nil
     @Published public var editorContext: EditorDraftContext?
     @Published public var runningTaskIds: Set<UUID> = []
     @Published public var bannerMessage: String?
@@ -76,6 +91,7 @@ public final class AppViewModel: ObservableObject {
     public let paths = AppPaths.default
     public let store = TaskStore()
     public let registry = ProviderRegistry()
+    public let quotaMonitor = QuotaMonitor()
     public let launchd = LaunchdManager()
     public let executor = TaskExecutor()
     private let sleepPreventor = SleepPreventor()
@@ -105,17 +121,27 @@ public final class AppViewModel: ObservableObject {
         self.tasks = store.loadTasks()
         self.history = store.loadHistory()
         self.templates = store.loadTemplates()
+        // 启动时后台重同步所有活跃定时任务与登录项，自动升级旧版 plist 并刷新 launchd 注册状态
+        let initialTasks = self.tasks
+        let launchdMgr = self.launchd
+        let loginOn = self.loginItemEnabled
+        Task.detached(priority: .utility) {
+            _ = launchdMgr.resyncAllActiveAgents(tasks: initialTasks)
+            if loginOn {
+                try? launchdMgr.setLoginAgentEnabled(true)
+            }
+        }
         startTimers()
         refreshAll()
     }
 
     private func startTimers() {
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshAll()
             }
         }
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.now = Date()
@@ -150,15 +176,38 @@ public final class AppViewModel: ObservableObject {
         activeUsageLimits.first
     }
 
+    public var codexQuota: ProviderQuotaSnapshot? {
+        quotaSnapshots.first { $0.provider == .codex }
+    }
+
+    public var claudeQuota: ProviderQuotaSnapshot? {
+        quotaSnapshots.first { $0.provider == .claudeCode }
+    }
+
+    public var geminiQuota: ProviderQuotaSnapshot? {
+        quotaSnapshots.first { $0.provider == .geminiCLI }
+    }
+
+    public var hasHighQuotaAlert: Bool {
+        if primaryFutureLimit != nil { return true }
+        if let rem = codexQuota?.effectivePrimaryRemainingPercent(at: now), rem <= 10 {
+            return true
+        }
+        return false
+    }
+
     public func refreshAll() {
         guard !isRefreshing else { return }
         isRefreshing = true
         let registry = self.registry
+        let monitor = self.quotaMonitor
         let store = self.store
         let launchd = self.launchd
 
         Task.detached(priority: .userInitiated) {
+            let nowDate = Date()
             let statuses = registry.allStatuses()
+            let snapshots = monitor.collectAllSnapshots(providerStatuses: statuses, now: nowDate)
             let allSessions = registry.allSessions(limitPerProvider: 50)
             let storedTasks = store.loadTasks()
             let storedHistory = store.loadHistory()
@@ -168,6 +217,7 @@ public final class AppViewModel: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.providerStatuses = statuses
+                self.quotaSnapshots = snapshots
                 self.sessions = allSessions
                 self.tasks = storedTasks
                 self.history = storedHistory
@@ -182,14 +232,14 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func updateMenuBarTitle() {
-        let hasLimit = primaryFutureLimit != nil
+        let hasAlert = hasHighQuotaAlert
         guard let nextDate = activeTasks.first?.nextFireDate(after: now) else {
-            onStatusBarTitleUpdate?("", hasLimit)
+            onStatusBarTitleUpdate?("", hasAlert)
             return
         }
         let delta = nextDate.timeIntervalSince(now)
         if delta <= 0 {
-            onStatusBarTitleUpdate?("", hasLimit)
+            onStatusBarTitleUpdate?("", hasAlert)
             return
         }
         let label: String
@@ -204,7 +254,7 @@ public final class AppViewModel: ObservableObject {
         } else {
             label = ""
         }
-        onStatusBarTitleUpdate?(label, hasLimit)
+        onStatusBarTitleUpdate?(label, hasAlert)
     }
 
     public func syncSleepPrevention() {
@@ -255,7 +305,7 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Task CRUD
+    // MARK: - Task CRUD & Quick Actions
 
     public func saveTask(_ task: ScheduledTask, promptsByTargetId: [UUID: String]) {
         do {
@@ -295,6 +345,40 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    /// 一键延后单次任务（若原时间已过则以当前时间为基准）
+    public func snoozeTask(_ task: ScheduledTask, byMinutes minutes: Int) {
+        var updated = task
+        let base: Date
+        if case .once(let existing) = task.schedule, existing > Date() {
+            base = existing
+        } else {
+            base = Date()
+        }
+        let newDate = base.addingTimeInterval(TimeInterval(minutes * 60))
+        updated.schedule = .once(newDate)
+        updated.enabled = true
+
+        do {
+            var all = store.loadTasks()
+            if let idx = all.firstIndex(where: { $0.id == updated.id }) {
+                all[idx] = updated
+                try store.saveTasks(all)
+                try launchd.syncTaskAgent(task: updated)
+                tasks = all
+                updateMenuBarTitle()
+                syncSleepPrevention()
+                let f = DateFormatter()
+                f.dateFormat = "HH:mm"
+                showBanner(l10n.t(
+                    "已将「\(updated.title)」延后至 \(f.string(from: newDate))",
+                    "Snoozed \"\(updated.title)\" to \(f.string(from: newDate))"
+                ))
+            }
+        } catch {
+            showBanner(l10n.t("延后失败：\(error.localizedDescription)", "Snooze failed: \(error.localizedDescription)"), isError: true)
+        }
+    }
+
     public func deleteTask(_ task: ScheduledTask) {
         launchd.removeTaskAgent(label: task.launchdLabel)
         launchd.removeTaskAgent(label: task.retryLaunchdLabel)
@@ -331,6 +415,7 @@ public final class AppViewModel: ObservableObject {
             schedule: nextSchedule,
             dispatchOrder: task.dispatchOrder,
             deliveryMode: task.deliveryMode,
+            autoLaunchCodexDesktop: task.autoLaunchCodexDesktop,
             reopenChatGPTAfterFallback: task.reopenChatGPTAfterFallback,
             retryPolicy: task.retryPolicy,
             catchUpWindowMinutes: task.catchUpWindowMinutes,
@@ -402,12 +487,21 @@ public final class AppViewModel: ObservableObject {
         do {
             try store.saveTemplates(list)
             templates = list
+            showBanner(l10n.t("已删除模板「\(template.name)」", "Deleted template \"\(template.name)\""))
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
     }
 
-    // MARK: - Quick Launch Helpers
+    // MARK: - Quick Launch & Navigation Helpers
+
+    public func jumpToSection(_ section: DashboardSection, sessionProvider: ProviderID? = nil) {
+        if let sessionProvider {
+            sessionProviderFilter = sessionProvider
+        }
+        selectedSection = section
+        onRequestOpenDashboard?()
+    }
 
     public func openNewTaskEditor(
         preselectedSessions: [AgentSession] = [],
@@ -432,6 +526,17 @@ public final class AppViewModel: ObservableObject {
         editorContext = EditorDraftContext(editingTask: task)
     }
 
+    public func openNewTaskWithTemplate(_ template: PromptTemplate) {
+        let preselected = loadedCodexSessions.isEmpty
+            ? Array(sessions.prefix(1))
+            : Array(loadedCodexSessions.prefix(2))
+        openNewTaskEditor(
+            preselectedSessions: preselected,
+            initialDate: primaryFutureLimit?.recommendedResumeDate,
+            initialPromptText: template.content
+        )
+    }
+
     public func openQuickLimitResumeEditor(for limit: UsageLimitInfo) {
         let providerSessions: [AgentSession]
         if limit.provider == .codex {
@@ -448,12 +553,33 @@ public final class AppViewModel: ObservableObject {
         )
     }
 
+    public func openQuotaAutoResumeEditor(for snapshot: ProviderQuotaSnapshot) {
+        let targetDate = snapshot.recommendedResumeDate(at: now) ?? Date().addingTimeInterval(3600)
+        let providerSessions: [AgentSession]
+        if snapshot.provider == .codex {
+            providerSessions = loadedCodexSessions.isEmpty
+                ? Array(sessions.filter { $0.provider == .codex }.prefix(2))
+                : loadedCodexSessions
+        } else {
+            providerSessions = Array(sessions.filter { $0.provider == snapshot.provider }.prefix(2))
+        }
+        openNewTaskEditor(
+            preselectedSessions: providerSessions,
+            initialDate: targetDate,
+            initialPromptText: l10n.isChinese ? "继续" : "Continue"
+        )
+    }
+
     public func showBanner(_ message: String, isError: Bool = false) {
-        bannerMessage = message
-        bannerIsError = isError
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+        withAnimation(DS.Motion.smooth) {
+            bannerMessage = message
+            bannerIsError = isError
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
             if self?.bannerMessage == message {
-                self?.bannerMessage = nil
+                withAnimation(DS.Motion.smooth) {
+                    self?.bannerMessage = nil
+                }
             }
         }
     }

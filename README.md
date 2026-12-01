@@ -22,9 +22,11 @@ If you run overnight or multi-hour coding workflows on ChatGPT Plus/Pro (Codex) 
 | Delivers directly into open Codex Desktop threads (`codex queue`) | ✅ | Fragile | Manual |
 | Multi-agent: Codex + Claude Code + Gemini CLI + Custom CLI | ✅ | Partial | Manual |
 | Auto-detects usage limit reset time (1-click `Reset + 3m`) | ✅ | Manual countdown | ❌ |
+| Local read-only Quota & Usage Telemetry (Codex 5h/7d remaining %, Claude/Gemini/Antigravity local logs) | ✅ | ❌ | ❌ |
+| Auto-launch Codex Desktop & activate target windows before live delivery | ✅ | ❌ | ❌ |
 | Auto backoff retry if limit lifts slightly late (`+2m → +5m → +10m`) | ✅ | ❌ | ❌ |
-| Multi-window tasks with independent multi-thousand-char Markdown prompts | ✅ | Single text box | Hard to escape |
-| Native macOS `launchd` (runs even if menu bar app is quit) | ✅ | App must stay open | ✅ |
+| Multi-window tasks with independent multi-thousand-char Markdown prompts & 1-click Snooze | ✅ | Single text box | Hard to escape |
+| Native macOS `launchd` (runs even if menu bar app is quit; upgrade-safe signing) | ✅ | App must stay open | ✅ |
 | Native bilingual UI (English / 简体中文) & zero 3rd-party dependencies | ✅ | Varies | ❌ |
 
 ---
@@ -34,13 +36,13 @@ If you run overnight or multi-hour coding workflows on ChatGPT Plus/Pro (Codex) 
 - **OpenAI Codex (Desktop & CLI)**
   - Read-only discovery from `~/.codex/state_5.sqlite` + active desktop lock detection (`~/.codex/thread-writer-locks`).
   - Automatic reset-time parsing from `~/.codex/logs_2.sqlite` (`idx_logs_ts` indexed query).
-  - Delivers via `codex queue --thread <UUID> --message <TEXT>` when Desktop is running, verifies queue consumption after 8s, and optionally falls back to `codex exec resume` when Desktop is closed.
-  - 1-click **Activate in Desktop** (`codex://threads/<id>`) for unloaded sessions.
+  - Auto-launches Codex/ChatGPT Desktop if closed (safely clearing dead singleton locks), waits for `app-server` readiness, activates target threads via `codex://threads/<id>`, and delivers via `codex queue --thread <UUID> --message <TEXT>` with 8s verification (plus optional CLI fallback).
+  - Read-only local Quota Telemetry: parses official 5h & 7d remaining percentages and reset timestamps from `~/.codex/sessions/**/*.jsonl` + 7-day activity trends.
 - **Claude Code (`claude`)**
   - Read-only discovery from `~/.claude/projects/*/*.jsonl` with token-size estimation and reset-time detection.
   - Delivers via `claude --resume <id> -p <prompt> --permission-mode <mode>` (or starts new scheduled tasks with explicit user-chosen permission mode).
-- **Gemini CLI (`gemini`)**
-  - Read-only discovery from `~/.gemini/tmp/*/.project_root` & `chats/session-*.jsonl`.
+- **Gemini CLI (`gemini`) & Antigravity Local Telemetry**
+  - Read-only discovery from `~/.gemini/tmp/*/.project_root` & `chats/session-*.jsonl`, plus read-only local token/turn aggregation from Antigravity's public conversation transcripts (`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`).
   - Delivers via `gemini --resume <id> -p <prompt> --approval-mode <mode>` or new tasks.
 - **Custom CLI Command**
   - Plug in **OpenCode**, **Cursor Agent**, **Kimi**, **Grok**, or any local script using safe env-backed placeholders: `{prompt_file}`, `{cwd}`, `{session_id}`.
@@ -85,6 +87,9 @@ RUNNER="/Applications/PromptBell.app/Contents/MacOS/promptbell-runner"
 
 # Check detected usage limit reset times
 "$RUNNER" limits
+
+# Read local quota & 7-day usage telemetry across providers
+"$RUNNER" quota
 
 # List scheduled tasks & recent run history
 "$RUNNER" list

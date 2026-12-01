@@ -131,6 +131,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(tasks.count, 1)
         XCTAssertEqual(tasks[0].targets[0].provider, .codex)
         XCTAssertEqual(tasks[0].targets[0].kind, .existingSession)
+        XCTAssertTrue(tasks[0].autoLaunchCodexDesktop)
         XCTAssertEqual(tasks[0].retryPolicy, .default)
         XCTAssertEqual(store.loadPrompt(fileName: "f25b4b56_623eaeb1.txt"), "继续\n第二行测试")
     }
@@ -155,6 +156,13 @@ final class CoreTests: XCTestCase {
 
         for (idx, sched) in schedules.enumerated() {
             let task = ScheduledTask(title: "test-\(idx)", schedule: sched, targets: [])
+            let plistObj = mgr.buildTaskPlistObject(
+                task: task,
+                runnerPath: "/Applications/PromptBell.app/Contents/MacOS/promptbell-runner",
+                calendar: localCalendar
+            )
+            let progArgs = plistObj["ProgramArguments"] as? [String]
+            XCTAssertEqual(progArgs?.first, "/bin/sh")
             let data = try mgr.buildTaskPlistData(
                 task: task,
                 runnerPath: "/Applications/PromptBell.app/Contents/MacOS/promptbell-runner",
@@ -189,5 +197,106 @@ final class CoreTests: XCTestCase {
 
         let disabled = RetryPolicy(enabled: false, backoffMinutes: [2, 5, 10])
         XCTAssertNil(disabled.nextDelayMinutes(afterAttempt: 0))
+    }
+
+    func testCodexRateLimitsParsingAndStaleResetHandling() {
+        let jsonl = """
+        {"timestamp":"2026-12-01T05:44:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":99.0,"window_minutes":300,"resets_at":1796120370},"secondary":{"used_percent":63.0,"window_minutes":10080,"resets_at":1796650950},"credits":{"has_credits":false,"unlimited":false,"balance":"0"},"plan_type":"plus"}}}
+        {"timestamp":"2026-12-01T05:45:04.249Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"premium","primary":null,"secondary":null,"plan_type":"plus"}}}
+        """
+        let sample = QuotaMonitor.parseCodexRateLimits(fromJSONLText: jsonl)
+        XCTAssertNotNil(sample)
+        XCTAssertEqual(sample?.planType, "plus")
+        XCTAssertEqual(sample?.primary?.usedPercent, 99.0)
+        XCTAssertEqual(sample?.primary?.label, "5h")
+        XCTAssertEqual(sample?.secondary?.usedPercent, 63.0)
+        XCTAssertEqual(sample?.secondary?.label, "7d")
+
+        let beforeReset = Date(timeIntervalSince1970: 1796110000)
+        let afterReset = Date(timeIntervalSince1970: 1796125000)
+        let snapshot = ProviderQuotaSnapshot(
+            provider: .codex,
+            installed: true,
+            source: .officialTelemetry,
+            planType: sample?.planType,
+            primaryWindow: sample?.primary,
+            secondaryWindow: sample?.secondary
+        )
+        XCTAssertEqual(snapshot.effectivePrimaryUsedPercent(at: beforeReset), 99.0)
+        XCTAssertEqual(snapshot.effectivePrimaryRemainingPercent(at: beforeReset), 1.0)
+        XCTAssertEqual(snapshot.effectiveSecondaryRemainingPercent(at: beforeReset), 37.0)
+        XCTAssertFalse(snapshot.isPrimaryStaleAfterReset(at: beforeReset))
+        XCTAssertEqual(snapshot.effectivePrimaryUsedPercent(at: afterReset), 0.0)
+        XCTAssertEqual(snapshot.effectivePrimaryRemainingPercent(at: afterReset), 100.0)
+        XCTAssertTrue(snapshot.isPrimaryStaleAfterReset(at: afterReset))
+    }
+
+    func testAntigravityTranscriptUsageParsing() {
+        let now = localCalendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 16, minute: 0))!
+        let jsonl = """
+        {"step_index":1,"type":"GENERIC","created_at":"2026-12-01T06:00:00Z","content":"hi"}
+        {"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-01T06:05:00Z","model":"gemini-4-neon-xhigh","input_tokens":20000,"cache_read_tokens":5000,"output_tokens":1200}
+        {"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-12-01T07:10:00Z","model":"gemini-4-neon-xhigh","input_tokens":15000,"cache_read_tokens":10000,"output_tokens":800}
+        """
+        let parsed = QuotaMonitor.parseAntigravityTranscriptUsage(fromJSONLBlocks: [jsonl], now: now, calendar: localCalendar)
+        XCTAssertEqual(parsed.windowTurns, 2)
+        XCTAssertEqual(parsed.todayTurns, 2)
+        XCTAssertEqual(parsed.todayTokens, 52000)
+        XCTAssertEqual(parsed.todayBreakdown.inputTokens, 35000)
+        XCTAssertEqual(parsed.todayBreakdown.cacheReadTokens, 15000)
+        XCTAssertEqual(parsed.todayBreakdown.outputTokens, 2000)
+        XCTAssertEqual(parsed.topModels.first, "gemini-4-neon-xhigh")
+    }
+
+    func testCodexSingletonLockPIDParsingAndStaleCleanup() throws {
+        XCTAssertEqual(CodexProvider.parseSingletonLockPID(from: "MacBook-Air.local-710"), 710)
+        XCTAssertEqual(CodexProvider.parseSingletonLockPID(from: "my-host-name-4291"), 4291)
+        XCTAssertNil(CodexProvider.parseSingletonLockPID(from: "invalid-no-pid"))
+        XCTAssertNil(CodexProvider.parseSingletonLockPID(from: "host-0"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CodexLockTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let fm = FileManager.default
+        let lock = tempDir.appendingPathComponent("SingletonLock")
+        let cookie = tempDir.appendingPathComponent("SingletonCookie")
+        let sock = tempDir.appendingPathComponent("SingletonSocket")
+        try fm.createSymbolicLink(atPath: lock.path, withDestinationPath: "demo-host.local-99999")
+        try fm.createSymbolicLink(atPath: cookie.path, withDestinationPath: "123456")
+        try fm.createSymbolicLink(atPath: sock.path, withDestinationPath: "/tmp/demo.sock")
+
+        // 若判定进程存活，绝不清理锁文件
+        let cleanedWhenAlive = CodexProvider.cleanupStaleSingletonLocksIfDead(in: tempDir) { _ in true }
+        XCTAssertFalse(cleanedWhenAlive)
+        XCTAssertTrue((try? fm.destinationOfSymbolicLink(atPath: lock.path)) != nil)
+
+        // 若判定进程已退出，清理三个陈旧死锁文件
+        let cleanedWhenDead = CodexProvider.cleanupStaleSingletonLocksIfDead(in: tempDir) { _ in false }
+        XCTAssertTrue(cleanedWhenDead)
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: lock.path))
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: cookie.path))
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: sock.path))
+    }
+
+    func testClaudeUsageParsingDeduplicatesAndBuilds5hWindow() {
+        let now = localCalendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 15, minute: 0))!
+        let jsonl = """
+        {"type":"assistant","timestamp":"2026-12-01T05:00:00.000Z","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":4000,"cache_creation_input_tokens":500}}}
+        {"type":"assistant","timestamp":"2026-12-01T05:00:01.000Z","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":500,"cache_read_input_tokens":4000,"cache_creation_input_tokens":500}}}
+        {"type":"assistant","timestamp":"2026-12-01T06:00:00.000Z","message":{"id":"msg_2","model":"claude-opus-4-6","usage":{"input_tokens":2000,"output_tokens":1000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+        {"type":"assistant","timestamp":"2026-12-01T06:10:00.000Z","message":{"id":"msg_syn","model":"<synthetic>","usage":{"input_tokens":999,"output_tokens":0}}}
+        """
+        let parsed = QuotaMonitor.parseClaudeUsage(fromJSONLBlocks: [jsonl], now: now, calendar: localCalendar)
+        XCTAssertEqual(parsed.windowTurns, 2)
+        XCTAssertEqual(parsed.windowTokens, 9000)
+        XCTAssertEqual(parsed.todayBreakdown.inputTokens, 3000)
+        XCTAssertEqual(parsed.todayBreakdown.outputTokens, 1500)
+        XCTAssertEqual(parsed.todayBreakdown.cacheReadTokens, 4000)
+        XCTAssertEqual(parsed.todayBreakdown.cacheWriteTokens, 500)
+        XCTAssertEqual(parsed.dailyBuckets.count, 7)
+        XCTAssertNotNil(parsed.windowStart)
+        XCTAssertNotNil(parsed.windowEnd)
     }
 }

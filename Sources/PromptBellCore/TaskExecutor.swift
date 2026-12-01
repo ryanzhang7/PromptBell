@@ -86,6 +86,16 @@ public final class TaskExecutor: Sendable {
 
         let env = AppPaths.buildExecutionEnvironment()
         let codexTargets = task.targets.filter { $0.provider == .codex && $0.kind == .existingSession }
+
+        // 自动拉起 Codex 桌面端并等待就绪、激活目标窗口（多目标仅准备一次，避免并发重复拉起）
+        if task.autoLaunchCodexDesktop && task.deliveryMode != .cliResumeOnly && !codexTargets.isEmpty {
+            let prep = registry.codex.ensureDesktopReadyAndActivateSessions(
+                threadIds: codexTargets.map(\.threadId),
+                logHandler: { msg in appendLog(msg) }
+            )
+            appendLog("桌面端预热完成：running=\(prep.desktopRunning), appServerReady=\(prep.appServerReady), launched=\(prep.launchedApp), activated=\(prep.activatedThreadIds.count)/\(codexTargets.count), elapsed=\(prep.elapsedSeconds)s")
+        }
+
         let beforeCodexUpdatedMap = registry.codex.threadUpdatedAtMap(for: codexTargets.map(\.threadId))
 
         var usedCodexFallback = false
@@ -174,8 +184,10 @@ public final class TaskExecutor: Sendable {
         }
 
         if usedCodexFallback && task.reopenChatGPTAfterFallback {
-            appendLog("Codex CLI 兜底续跑完成，尝试重新打开 ChatGPT 桌面端…")
-            _ = ShellRunner.run("/usr/bin/open", arguments: ["-a", "/Applications/ChatGPT.app"])
+            if let appPath = AppPaths.resolveCodexDesktopAppPath() {
+                appendLog("Codex CLI 兜底续跑完成，尝试重新打开桌面端：\(appPath)…")
+                _ = ShellRunner.run("/usr/bin/open", arguments: ["-a", appPath])
+            }
         }
 
         // 检查是否因限额尚未解封需要安排自动退避重试

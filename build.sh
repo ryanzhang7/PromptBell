@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="PromptBell"
-VERSION="${PROMPTBELL_VERSION:-0.2.0}"
+VERSION="${PROMPTBELL_VERSION:-0.3.0}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_DIR="$BUILD_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -64,7 +64,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -78,6 +78,7 @@ PLIST
 /usr/bin/plutil -lint "$CONTENTS_DIR/Info.plist"
 
 echo "==> Applying local ad-hoc code signature..."
+/usr/bin/codesign --force --sign - --identifier io.promptbell.runner "$MACOS_DIR/promptbell-runner"
 /usr/bin/codesign --force --deep --sign - "$APP_DIR"
 
 echo "==> App bundle ready: $APP_DIR"

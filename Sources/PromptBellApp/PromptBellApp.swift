@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
         setupStatusItem()
         setupPopover()
 
@@ -32,6 +33,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    // MARK: - Native Menu & Global Keyboard Shortcuts
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App Menu
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit PromptBell", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        // File Menu (⌘N 新建 / ⌘W 关闭窗口)
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        let newTaskItem = NSMenuItem(title: "New Scheduled Task", action: #selector(menuNewTask), keyEquivalent: "n")
+        newTaskItem.target = self
+        fileMenu.addItem(newTaskItem)
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
+
+        // Edit Menu（修复原生 TextEditor/TextField 的 ⌘C/⌘V/⌘X/⌘A/⌘Z）
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        // View Menu (⌘R 刷新, ⌘1-5 切页)
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let refreshItem = NSMenuItem(title: "Refresh All", action: #selector(menuRefreshAll), keyEquivalent: "r")
+        refreshItem.target = self
+        viewMenu.addItem(refreshItem)
+        viewMenu.addItem(.separator())
+
+        let tabs: [(String, DashboardSection, String)] = [
+            ("Scheduled Tasks", .tasks, "1"),
+            ("Quota & Usage", .quota, "2"),
+            ("AI Sessions", .sessions, "3"),
+            ("Run History", .history, "4"),
+            ("Prompt Templates", .templates, "5")
+        ]
+        for (idx, tab) in tabs.enumerated() {
+            let item = NSMenuItem(title: tab.0, action: #selector(menuSelectSection(_:)), keyEquivalent: tab.2)
+            item.tag = idx
+            item.target = self
+            viewMenu.addItem(item)
+        }
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func menuNewTask() {
+        viewModel.openNewTaskEditor()
+    }
+
+    @objc private func menuRefreshAll() {
+        viewModel.refreshAll()
+    }
+
+    @objc private func menuSelectSection(_ sender: NSMenuItem) {
+        let all = DashboardSection.allCases
+        guard sender.tag >= 0, sender.tag < all.count else { return }
+        withAnimation(DS.Motion.smooth) {
+            viewModel.selectedSection = all[sender.tag]
+        }
+    }
+
+    // MARK: - Menu Bar Status Item & Popover
+
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateStatusButton(title: "", hasLimit: false)
@@ -52,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func setupPopover() {
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 400, height: 520)
+        popover.contentSize = NSSize(width: 420, height: 556)
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
@@ -80,6 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    // MARK: - Main Dashboard Window (Native Unified Titlebar)
+
     func openDashboardWindow() {
         popover?.performClose(nil)
         NSApp.setActivationPolicy(.regular)
@@ -93,13 +177,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let hosting = NSHostingController(rootView: MainDashboardView(viewModel: viewModel))
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1020, height: 700),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "PromptBell"
-        window.minSize = NSSize(width: 840, height: 580)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
+        window.isMovableByWindowBackground = true
+        window.minSize = NSSize(width: 880, height: 600)
         window.contentViewController = hosting
         window.isReleasedWhenClosed = false
         window.delegate = self

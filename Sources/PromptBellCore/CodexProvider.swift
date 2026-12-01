@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import SQLite3
 
 public final class CodexProvider: AgentProvider, Sendable {
@@ -38,6 +39,151 @@ public final class CodexProvider: AgentProvider, Sendable {
             }
         }
         return false
+    }
+
+    /// 检查桌面端内置 codex app-server 引擎是否已经就绪
+    public func isAppServerRunning() -> Bool {
+        ShellRunner.run("/usr/bin/pgrep", arguments: ["-f", "codex.*app-server"], timeoutSeconds: 3).exitCode == 0
+    }
+
+    /// 从 Electron SingletonLock 符号链接目标（格式 `<hostname>-<pid>`）提取 PID
+    public static func parseSingletonLockPID(from linkDestination: String) -> Int32? {
+        guard let lastDash = linkDestination.lastIndex(of: "-") else { return nil }
+        let suffix = linkDestination[linkDestination.index(after: lastDash)...]
+        guard !suffix.isEmpty, let pid = Int32(suffix), pid > 0 else { return nil }
+        return pid
+    }
+
+    public static func isProcessAlive(pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
+    /// 仅当确认 SingletonLock 指向的 PID 已死且桌面端未运行时，清理陈旧 Electron 单例死锁文件
+    @discardableResult
+    public static func cleanupStaleSingletonLocksIfDead(
+        in supportDirectory: URL,
+        processAliveCheck: (Int32) -> Bool = isProcessAlive(pid:)
+    ) -> Bool {
+        let fm = FileManager.default
+        let lockURL = supportDirectory.appendingPathComponent("SingletonLock")
+        guard let destination = try? fm.destinationOfSymbolicLink(atPath: lockURL.path) else {
+            return false
+        }
+        guard let pid = parseSingletonLockPID(from: destination) else {
+            return false
+        }
+        // 只要对应进程仍然存活，绝不触碰锁文件
+        guard !processAliveCheck(pid) else {
+            return false
+        }
+        for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
+            let item = supportDirectory.appendingPathComponent(name)
+            try? fm.removeItem(at: item)
+        }
+        return true
+    }
+
+    public struct DesktopPreparationResult: Equatable, Sendable {
+        public let desktopRunning: Bool
+        public let appServerReady: Bool
+        public let launchedApp: Bool
+        public let cleanedStaleLocks: Bool
+        public let activatedThreadIds: Set<String>
+        public let elapsedSeconds: Int
+    }
+
+    /// 若 Codex 桌面端未运行则自动拉起并等待就绪，随后依次激活目标会话窗口，确保 queue 投递后能在桌面界面实时看到执行
+    public func ensureDesktopReadyAndActivateSessions(
+        threadIds: [String],
+        maxLaunchWaitSeconds: Int = 60,
+        maxActivateWaitSeconds: Int = 14,
+        logHandler: ((String) -> Void)? = nil
+    ) -> DesktopPreparationResult {
+        let uniqueIds = Array(Set(threadIds.filter { !$0.isEmpty }))
+        let start = Date()
+        var launchedApp = false
+        var cleanedStaleLocks = false
+        var running = isDesktopRunning()
+        var appServerReady = running && (isAppServerRunning() || !activeLockedThreadIds().isEmpty)
+
+        if !running {
+            cleanedStaleLocks = Self.cleanupStaleSingletonLocksIfDead(in: paths.codexDesktopAppSupportDirectory)
+            if cleanedStaleLocks {
+                logHandler?("检测到上次异常退出残留的 Codex 单例死锁文件（进程已退出），已自动清理。")
+            }
+
+            if let appPath = AppPaths.resolveCodexDesktopAppPath() {
+                logHandler?("Codex 桌面端未运行，正在自动拉起：\(appPath)…")
+                let res = ShellRunner.run("/usr/bin/open", arguments: ["-a", appPath], timeoutSeconds: 10)
+                launchedApp = (res.exitCode == 0)
+                if !launchedApp {
+                    logHandler?("拉起桌面端失败（RC=\(res.exitCode)）：\(res.combinedOutput)")
+                }
+            } else {
+                logHandler?("未找到 Codex / ChatGPT 桌面应用，将直接按后续投递策略处理。")
+            }
+
+            if launchedApp {
+                let deadline = Date().addingTimeInterval(TimeInterval(maxLaunchWaitSeconds))
+                while Date() < deadline {
+                    Thread.sleep(forTimeInterval: 2.0)
+                    running = isDesktopRunning()
+                    if running {
+                        let hasServer = isAppServerRunning()
+                        let lockedNow = activeLockedThreadIds()
+                        if hasServer || !lockedNow.isEmpty {
+                            appServerReady = true
+                            logHandler?("Codex 桌面端已就绪（耗时 \(Int(Date().timeIntervalSince(start))) 秒，活跃写锁 \(lockedNow.count) 个），缓冲 3 秒后激活目标窗口…")
+                            Thread.sleep(forTimeInterval: 3.0)
+                            break
+                        }
+                    }
+                }
+                if !appServerReady {
+                    running = isDesktopRunning()
+                    logHandler?("等待 Codex 桌面端初始化达到上限（\(maxLaunchWaitSeconds) 秒，desktopRunning=\(running)），继续后续流程。")
+                }
+            }
+        } else {
+            logHandler?("Codex 桌面端已在运行中，检查目标会话窗口激活状态…")
+        }
+
+        // 若桌面端正在运行，检查目标会话是否已加载；对未加载会话依次用深链接激活
+        var currentLocked = activeLockedThreadIds()
+        if running && !uniqueIds.isEmpty {
+            let missing = uniqueIds.filter { !currentLocked.contains($0) }
+            if !missing.isEmpty {
+                logHandler?("发现 \(missing.count) 个目标窗口尚未在桌面端加载，正在逐个深链接激活…")
+                for (idx, tid) in missing.enumerated() {
+                    _ = openSessionInDesktop(sessionId: tid)
+                    if idx + 1 < missing.count {
+                        Thread.sleep(forTimeInterval: 1.5)
+                    }
+                }
+
+                let activateDeadline = Date().addingTimeInterval(TimeInterval(maxActivateWaitSeconds))
+                while Date() < activateDeadline {
+                    Thread.sleep(forTimeInterval: 1.5)
+                    currentLocked = activeLockedThreadIds()
+                    if missing.allSatisfy({ currentLocked.contains($0) }) {
+                        logHandler?("全部 \(missing.count) 个目标窗口已成功在桌面端激活就绪。")
+                        break
+                    }
+                }
+            } else {
+                logHandler?("全部 \(uniqueIds.count) 个目标窗口均已在桌面端活跃加载。")
+            }
+        }
+
+        return DesktopPreparationResult(
+            desktopRunning: running,
+            appServerReady: appServerReady,
+            launchedApp: launchedApp,
+            cleanedStaleLocks: cleanedStaleLocks,
+            activatedThreadIds: currentLocked.intersection(uniqueIds),
+            elapsedSeconds: Int(Date().timeIntervalSince(start))
+        )
     }
 
     /// 仅切窗激活该会话在 ChatGPT/Codex 桌面端中的写锁，不模拟任何键盘输入
