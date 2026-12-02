@@ -52,11 +52,12 @@ If you run overnight or multi-hour coding workflows on ChatGPT Plus/Pro (Codex) 
 
 ## Quick Start
 
-### Option 1: Download Prebuilt App (macOS 14+)
+### Option 1: Download Prebuilt App (macOS 14+, Apple Silicon)
 
 Grab the latest `.dmg` or `.zip` from [GitHub Releases](https://github.com/ryanzhang7/PromptBell/releases), drag `PromptBell.app` into `/Applications`, and launch it.
 
-> Because local/CI builds use ad-hoc signing until notarized, right-click → **Open** on first launch (or run `xattr -dr com.apple.quarantine /Applications/PromptBell.app`).
+> - **First launch (unnotarized ad-hoc build)**: Right-click → **Open**, or run `xattr -dr com.apple.quarantine /Applications/PromptBell.app` in Terminal if macOS Gatekeeper blocks it.
+> - **Architecture**: Prebuilt `.dmg`/`.zip` releases are compiled for **Apple Silicon (`arm64`, M1/M2/M3/M4)**. If you are on an **Intel Mac (`x86_64`)**, please build from source using Option 2 below.
 
 ### Option 2: Build from Source (Zero Dependencies)
 

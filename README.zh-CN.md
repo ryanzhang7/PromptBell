@@ -32,11 +32,12 @@
 
 ## 快速安装与构建
 
-### 方式一：下载预编译安装包（推荐）
+### 方式一：下载预编译安装包（推荐，macOS 14+ / Apple Silicon）
 
 前往 [GitHub Releases](https://github.com/ryanzhang7/PromptBell/releases) 下载最新 `PromptBell-*-macOS.dmg` 或 `.zip`，拖入「应用程序」打开即可。
 
-> 首次打开若 macOS 提示未公证的本地签名应用，可右键 → **打开**，或在终端执行 `xattr -dr com.apple.quarantine /Applications/PromptBell.app`。
+> - **首次打开（未公证本地签名）**：若 macOS Gatekeeper 提示“无法验证开发者”或“已损坏”，请右键 → **打开**，或在终端执行 `xattr -dr com.apple.quarantine /Applications/PromptBell.app`。
+> - **芯片架构说明**：Releases 预编译包面向 **Apple Silicon（`arm64`，M1/M2/M3/M4）**；如果你使用的是 **Intel Mac（`x86_64`）**，请使用下方「方式二」从源码一键编译。
 
 ### 方式二：源码一键编译打包（零第三方依赖）
 
